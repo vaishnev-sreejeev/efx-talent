@@ -1,0 +1,96 @@
+# System Overview & Usage Guide
+
+## 1. High-Level Architecture
+The system is built as a **Microservice-ready Monolith** (modules are separated but run in one container for now), orchestrated using **Docker Compose**.
+
+### Components
+1.  **Docker Container: `efx-backend`**
+    *   **Tech**: Python 3.9, FastAPI, SQLAlchemy, Pydantic.
+    *   **Role**: The "Brain". Handles HTTP requests, runs business logic, validates data, and talks to the database.
+2.  **Docker Container: `efx-postgres`**
+    *   **Tech**: PostgreSQL 15.
+    *   **Role**: The "Memory". Stores persistent data (Users, Profiles, etc.).
+3.  **Docker Container: `efx-nats`**
+    *   **Tech**: NATS JetStream.
+    *   **Role**: The "Nervous System". (Currently setup but idle). In future phases, this will handle asynchronous events (e.g., "User Registered" -> "Send Email") and communication between different services.
+
+---
+
+## 2. Implementation Pipeline (Code Walkthrough)
+
+### File Structure
+*   [main.py](file:///home/vaishnevs/Coding-Platform/efx-talent/backend/app/main.py): **The Entry Point**. Initializes the FastAPI app, connects routes, and starts the server.
+*   [database.py](file:///home/vaishnevs/Coding-Platform/efx-talent/backend/app/database.py): **The Connector**. Manages the connection to PostgreSQL using SQLAlchemy. It creates a `Session` for each request.
+*   [models.py](file:///home/vaishnevs/Coding-Platform/efx-talent/backend/app/models.py): **The Database Schema**. Python classes that map directly to SQL tables (ORM). `class User` -> `TABLE users`.
+*   [schemas.py](file:///home/vaishnevs/Coding-Platform/efx-talent/backend/app/schemas.py): **The Data Validator**. Pydantic models used for API Input/Output. Ensures the user sends a valid email string, not a random number.
+*   [auth.py](file:///home/vaishnevs/Coding-Platform/efx-talent/backend/app/auth.py): **The Security Guard**. Handles JWT (JSON Web Token) creation and validation.
+*   [utils.py](file:///home/vaishnevs/Coding-Platform/efx-talent/backend/app/utils.py): **The Helper**. Handles password hashing (turning `password123` into `$2b$12$....`).
+
+### The "Request Lifecycle"
+Here is what happens when a user Registers or Logs in:
+
+#### Scenario A: Registration (`POST /register`)
+1.  **Request**: Client sends JSON `{"email": "...", "password": "..."}`.
+2.  **Validation**: `schemas.UserCreate` checks if email is valid and fields exist.
+3.  **Logic ([main.py](file:///home/vaishnevs/Coding-Platform/efx-talent/backend/app/main.py))**:
+    *   Checks DB if email exists.
+    *   Calls `utils.get_password_hash()` to secure the password.
+    *   Creates a new `models.User` object.
+    *   `db.add()` & `db.commit()` saves it to PostgreSQL.
+4.  **Response**: Returns the created user (without the password).
+
+#### Scenario B: Login (`POST /login`)
+1.  **Request**: Client sends form data `username` & [password](file:///home/vaishnevs/Coding-Platform/efx-talent/backend/app/utils.py#5-7).
+2.  **Authentication ([auth.py](file:///home/vaishnevs/Coding-Platform/efx-talent/backend/app/auth.py))**:
+    *   Finds user in DB by email.
+    *   Calls `utils.verify_password()` to compare input with the stored hash.
+3.  **Token Generation**: If valid, calls [create_access_token()](file:///home/vaishnevs/Coding-Platform/efx-talent/backend/app/auth.py#18-27) to generating a **JWT**.
+4.  **Response**: Returns [access_token](file:///home/vaishnevs/Coding-Platform/efx-talent/backend/app/auth.py#18-27).
+5.  **Future Requests**: Client sends this token in the Header (`Authorization: Bearer <token>`) to access protected routes.
+
+---
+
+## 3. Usage Instructions
+
+### Starting the System
+Since you are using Docker, you don't need to install Python or Postgres locally.
+```bash
+# Start all services in the background
+docker compose up -d
+
+# Check status
+docker compose ps
+
+# View logs (if something goes wrong)
+docker compose logs -f app
+```
+
+### Using the API
+You can use `curl` (as we did) or a tool like Postman.
+
+**1. Health Check**
+```bash
+curl http://localhost:8000/health
+# Output: {"status":"healthy", "database":"connected"}
+```
+
+**2. Register a New User**
+```bash
+curl -X POST "http://localhost:8000/register" \
+     -H "Content-Type: application/json" \
+     -d '{"email": "newuser@example.com", "password": "secretpassword"}'
+```
+
+**3. Login (Get Token)**
+```bash
+curl -X POST "http://localhost:8000/login" \
+     -H "Content-Type: application/x-www-form-urlencoded" \
+     -d "username=newuser@example.com&password=secretpassword"
+```
+**Response:** `{"access_token": "ey...", "token_type": "bearer"}`
+
+### Next Steps (Phase 2 Preview)
+Now that the foundation is ready, the next steps typically involve:
+1.  **User Profiles**: Adding more fields to [User](file:///home/vaishnevs/Coding-Platform/efx-talent/backend/app/schemas.py#4-6) or a separate `Profile` table.
+2.  **Protected Routes**: Creating endpoints that *require* the text token to access (e.g., "My Profile").
+3.  **NATS Integration**: Publishing an event like `user.registered` when someone signs up.
